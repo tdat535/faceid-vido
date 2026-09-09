@@ -1,10 +1,11 @@
 // =====================================================
-// AttendanceNotificationService.cs - Tá»± Ä‘á»™ng phÃ¡t Notification sang Vercel
+// AttendanceNotificationService.cs - Tự động phát Notification sang Vercel + Forward punch sang EMS
 // =====================================================
 
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using ZKFaceAPI.Data;
 
 namespace ZKFaceAPI.Services;
@@ -13,12 +14,14 @@ namespace ZKFaceAPI.Services;
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly HttpClient _httpClient;
+    private readonly EmsPunchQueueService _emsPunchQueue;
     private static readonly string LogPath = System.IO.Path.Combine(AppContext.BaseDirectory, "api_requests.log");
     private const string NotiApiUrl = "https://noti-backend-eight.vercel.app/api/notifications/send";
 
-    public AttendanceNotificationService(IServiceProvider serviceProvider)
+    public AttendanceNotificationService(IServiceProvider serviceProvider, EmsPunchQueueService emsPunchQueue)
     {
         _serviceProvider = serviceProvider;
+        _emsPunchQueue = emsPunchQueue;
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
     }
 
@@ -81,6 +84,9 @@ namespace ZKFaceAPI.Services;
             string logLine = $"[{DateTime.Now:dd/MM/yyyy HH:mm:ss}] [NOTI-PUSH] Status: {(int)response.StatusCode} | PIN: {pin} | Name: {name} | Response: {resStr}\n";
             Console.WriteLine(logLine);
             try { System.IO.File.AppendAllText(LogPath, logLine, Encoding.UTF8); } catch { }
+
+            // ---- Đưa punch vào queue, sẽ gửi batch sang EMS mỗi 30 giây ----
+            _emsPunchQueue.Enqueue(pin, scanTime);
         }
         catch (Exception ex)
         {

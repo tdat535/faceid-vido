@@ -26,6 +26,8 @@ try
     builder.Services.AddMemoryCache();
     builder.Services.AddControllers();
     builder.Services.AddSingleton<ZKService>(); // Singleton vì chỉ có 1 connection tại một thời điểm
+    builder.Services.AddSingleton<EmsPunchQueueService>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<EmsPunchQueueService>());
     builder.Services.AddSingleton<AttendanceNotificationService>();
     builder.Services.AddSingleton<ADMSQueueService>();
     builder.Services.AddHostedService<AttendancePollingService>();
