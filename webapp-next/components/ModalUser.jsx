@@ -113,9 +113,9 @@ export default function ModalUser({ isOpen, onClose, user, defaultStartPin, onSa
                 value={formData.privilege}
                 onChange={(e) => setFormData({ ...formData, privilege: parseInt(e.target.value) || 0 })}
               >
-                <option value={0}>Học Sinh / Học sinh (User - 0)</option>
-                <option value={3}>Quản trị viên (Admin - 3)</option>
-                <option value={6}>Siêu quản trị (Super Admin - 6)</option>
+                <option value={0}>Học sinh / Người dùng (User - 0)</option>
+                <option value={6}>Quản lý bộ phận (Manager - 6)</option>
+                <option value={14}>⭐ Siêu quản trị toàn quyền (Super Admin - 14)</option>
               </select>
             </div>
 

@@ -1,0 +1,298 @@
+[
+  {
+    "pin": "7009766",
+    "name": "Huỳnh Nguyễn Tuấn Toàn",
+    "ascii": "Huynh Nguyen Tuan Toan",
+    "mssv": "2410401719",
+    "class_name": "11VD05",
+    "dob": "11/04/2009"
+  },
+  {
+    "pin": "7003086",
+    "name": "Nguyễn Huỳnh Thiện Tâm",
+    "ascii": "Nguyen Huynh Thien Tam",
+    "mssv": "2405853551",
+    "class_name": "12VD01",
+    "dob": "28/07/2008"
+  },
+  {
+    "pin": "7014926",
+    "name": "Nguyễn Thị Huyền Trang",
+    "ascii": "Nguyen Thi Huyen Trang",
+    "mssv": "2405853572",
+    "class_name": "12VD01",
+    "dob": "03/03/2006"
+  },
+  {
+    "pin": "7003866",
+    "name": "Nguyễn Trịnh Nhân Trung",
+    "ascii": "Nguyen Trinh Nhan Trung",
+    "mssv": "2405853577",
+    "class_name": "12VD01",
+    "dob": "01/10/2008"
+  },
+  {
+    "pin": "7015246",
+    "name": "Nguyễn Trần Bảo Huyền",
+    "ascii": "Nguyen Tran Bao Huyen",
+    "mssv": "2405854783",
+    "class_name": "12VD02",
+    "dob": "08/10/2008"
+  },
+  {
+    "pin": "7015466",
+    "name": "Nguyễn Ngọc Phương Nghi",
+    "ascii": "Nguyen Ngoc Phuong Nghi",
+    "mssv": "2405854802",
+    "class_name": "12VD02",
+    "dob": "30/10/2008"
+  },
+  {
+    "pin": "7015806",
+    "name": "Trần Nguyễn Phú Trọng",
+    "ascii": "Tran Nguyen Phu Trong",
+    "mssv": "2405854835",
+    "class_name": "12VD02",
+    "dob": "31/05/2008"
+  },
+  {
+    "pin": "7002046",
+    "name": "Trần Quyền Huỳnh Hương",
+    "ascii": "Tran Quyen Huynh Huong",
+    "mssv": "2405865454",
+    "class_name": "12VD03",
+    "dob": "01/07/2008"
+  },
+  {
+    "pin": "7002646",
+    "name": "Trịnh Nguyễn Bảo Minh",
+    "ascii": "Trinh Nguyen Bao Minh",
+    "mssv": "2405865468",
+    "class_name": "12VD03",
+    "dob": "22/01/2008"
+  },
+  {
+    "pin": "7002946",
+    "name": "Nguyễn Hoàng Huỳnh Như",
+    "ascii": "Nguyen Hoang Huynh Nhu",
+    "mssv": "2405865478",
+    "class_name": "12VD03",
+    "dob": "25/05/2008"
+  },
+  {
+    "pin": "7020766",
+    "name": "Trần Huỳnh Phương Thảo",
+    "ascii": "Tran Huynh Phuong Thao",
+    "mssv": "2405876833",
+    "class_name": "12VD03",
+    "dob": "03/11/2008"
+  },
+  {
+    "pin": "7003226",
+    "name": "Vương Hoàng Gia Thuận",
+    "ascii": "Vuong Hoang Gia Thuan",
+    "mssv": "2405865487",
+    "class_name": "12VD03",
+    "dob": "08/11/2008"
+  },
+  {
+    "pin": "7003266",
+    "name": "Nguyễn Thị Thùy Trang",
+    "ascii": "Nguyen Thi Thuy Trang",
+    "mssv": "2405865489",
+    "class_name": "12VD03",
+    "dob": "20/03/2008"
+  },
+  {
+    "pin": "7003386",
+    "name": "Nguyễn Lâm Hoàng Trọng",
+    "ascii": "Nguyen Lam Hoang Trong",
+    "mssv": "2405865490",
+    "class_name": "12VD03",
+    "dob": "23/11/2008"
+  },
+  {
+    "pin": "7015986",
+    "name": "Phạm Nguyễn Phương Cao",
+    "ascii": "Pham Nguyen Phuong Cao",
+    "mssv": "2405866655",
+    "class_name": "12VD04",
+    "dob": "08/10/2008"
+  },
+  {
+    "pin": "7016166",
+    "name": "Nguyễn Trương Tiến Đạt",
+    "ascii": "Nguyen Truong Tien Dat",
+    "mssv": "2405866706",
+    "class_name": "12VD04",
+    "dob": "30/09/2004"
+  },
+  {
+    "pin": "7016346",
+    "name": "Nguyễn Hải Quốc Khánh",
+    "ascii": "Nguyen Hai Quoc Khanh",
+    "mssv": "2405854787",
+    "class_name": "12VD04",
+    "dob": "11/09/2006"
+  },
+  {
+    "pin": "7016546",
+    "name": "Lưu Nguyễn Hoài Phương",
+    "ascii": "Luu Nguyen Hoai Phuong",
+    "mssv": "2405866695",
+    "class_name": "12VD04",
+    "dob": "27/08/2008"
+  },
+  {
+    "pin": "7016566",
+    "name": "Đinh Nguyễn Như Quỳnh",
+    "ascii": "Dinh Nguyen Nhu Quynh",
+    "mssv": "2405866696",
+    "class_name": "12VD04",
+    "dob": "09/06/2008"
+  },
+  {
+    "pin": "7016866",
+    "name": "Nguyễn Vũ Châu Thành Hiếu",
+    "ascii": "Nguyen Vu Chau Thanh Hie",
+    "mssv": "2405867783",
+    "class_name": "12VD05",
+    "dob": "04/08/2008"
+  },
+  {
+    "pin": "7018066",
+    "name": "Nguyễn Hoàng Thiên Long",
+    "ascii": "Nguyen Hoang Thien Long",
+    "mssv": "2405868216",
+    "class_name": "12VD06",
+    "dob": "20/08/2008"
+  },
+  {
+    "pin": "7018246",
+    "name": "Nguyễn Quang Nhật Trường",
+    "ascii": "Nguyen Quang Nhat Truong",
+    "mssv": "2405868229",
+    "class_name": "12VD06",
+    "dob": "16/03/2000"
+  },
+  {
+    "pin": "7018266",
+    "name": "Trần Nguyễn Cát Tường",
+    "ascii": "Tran Nguyen Cat Tuong",
+    "mssv": "2405868231",
+    "class_name": "12VD06",
+    "dob": "19/12/2008"
+  },
+  {
+    "pin": "7018286",
+    "name": "Bùi Hoàng Phương Uyên",
+    "ascii": "Bui Hoang Phuong Uyen",
+    "mssv": "2405868232",
+    "class_name": "12VD06",
+    "dob": "02/04/2008"
+  },
+  {
+    "pin": "7018546",
+    "name": "Nguyễn Hoàng Duy Hưng",
+    "ascii": "Nguyen Hoang Duy Hung",
+    "mssv": "2405869602",
+    "class_name": "12VD07",
+    "dob": "07/02/2008"
+  },
+  {
+    "pin": "7018626",
+    "name": "Nguyễn Hoàng Anh Khoa",
+    "ascii": "Nguyen Hoang Anh Khoa",
+    "mssv": "2405869606",
+    "class_name": "12VD07",
+    "dob": "31/10/2008"
+  },
+  {
+    "pin": "7018646",
+    "name": "Nguyễn Ngọc Đăng Khoa",
+    "ascii": "Nguyen Ngoc Dang Khoa",
+    "mssv": "2405869607",
+    "class_name": "12VD07",
+    "dob": "14/07/2008"
+  },
+  {
+    "pin": "7019246",
+    "name": "Lư Nguyễn Phương Quỳnh Anh",
+    "ascii": "Lu Nguyen Phuong Quynh A",
+    "mssv": "2410409299",
+    "class_name": "12VD08",
+    "dob": "06/05/2008"
+  },
+  {
+    "pin": "7019386",
+    "name": "Dương Hiển Mạnh Cường",
+    "ascii": "Duong Hien Manh Cuong",
+    "mssv": "2410409479",
+    "class_name": "12VD08",
+    "dob": "30/09/2003"
+  },
+  {
+    "pin": "7019486",
+    "name": "Nguyễn Kính Thành Đạt",
+    "ascii": "Nguyen Kinh Thanh Dat",
+    "mssv": "2410409499",
+    "class_name": "12VD08",
+    "dob": "04/04/2008"
+  },
+  {
+    "pin": "7020246",
+    "name": "Nguyễn Duy Hoàng Bách",
+    "ascii": "Nguyen Duy Hoang Bach",
+    "mssv": "2405876806",
+    "class_name": "12VD09",
+    "dob": "21/12/2008"
+  },
+  {
+    "pin": "7021166",
+    "name": "Nguyễn Trần Phương Anh",
+    "ascii": "Nguyen Tran Phuong Anh",
+    "mssv": "2405863315",
+    "class_name": "12VD10",
+    "dob": "02/10/2008"
+  },
+  {
+    "pin": "7021546",
+    "name": "Đỗ Nguyễn Uyên Phương",
+    "ascii": "Do Nguyen Uyen Phuong",
+    "mssv": "2405863353",
+    "class_name": "12VD10",
+    "dob": "20/08/2008"
+  },
+  {
+    "pin": "7021746",
+    "name": "Nguyễn Lê Phương Trung",
+    "ascii": "Nguyen Le Phuong Trung",
+    "mssv": "2405863371",
+    "class_name": "12VD10",
+    "dob": "22/06/2008"
+  },
+  {
+    "pin": "7023926",
+    "name": "Nguyễn Ngọc Khánh Đan",
+    "ascii": "Nguyen Ngoc Khanh Dan",
+    "mssv": "2405856152",
+    "class_name": "12VD11",
+    "dob": "13/07/2008"
+  },
+  {
+    "pin": "7024506",
+    "name": "Nguyễn Ngọc Cát Tường",
+    "ascii": "Nguyen Ngoc Cat Tuong",
+    "mssv": "2405856191",
+    "class_name": "12VD11",
+    "dob": "29/12/2007"
+  },
+  {
+    "pin": "7024526",
+    "name": "Nguyễn Hà Phương Uyên",
+    "ascii": "Nguyen Ha Phuong Uyen",
+    "mssv": "2405856192",
+    "class_name": "12VD11",
+    "dob": "04/07/2008"
+  }
+]

@@ -449,10 +449,13 @@ public class UsersController : ControllerBase
 
         try
         {
-            var info = _zk.GetDeviceInfo();
-            if (!string.IsNullOrEmpty(info.Model)) deviceModel = info.Model;
-            if (!string.IsNullOrEmpty(info.SerialNumber)) serialNumber = info.SerialNumber;
-            if (!string.IsNullOrEmpty(info.FirmwareVersion)) firmware = info.FirmwareVersion;
+            var info = _zk.GetAllDevicesStatus().FirstOrDefault(d => d.connected && d.info != null)?.info;
+            if (info != null)
+            {
+                if (!string.IsNullOrEmpty(info.Model)) deviceModel = info.Model;
+                if (!string.IsNullOrEmpty(info.SerialNumber)) serialNumber = info.SerialNumber;
+                if (!string.IsNullOrEmpty(info.FirmwareVersion)) firmware = info.FirmwareVersion;
+            }
         }
         catch
         {
@@ -593,33 +596,41 @@ public class UsersController : ControllerBase
                 {
                     try
                     {
-                        var devices = _zk.GetAllDevicesStatus() as List<dynamic>;
+                        var devices = _zk.GetAllDevicesStatus();
                         if (devices != null)
                         {
                             string safeName = (req.Name ?? "").Replace("Đ", "D").Replace("đ", "d").Normalize(System.Text.NormalizationForm.FormD);
                             safeName = new string(safeName.Where(c => c <= 127).ToArray());
                             
-                            string userInfoCmd = $"C:{DateTime.Now.Ticks}:DATA UPDATE userinfo PIN={r.Pin}\tName={safeName}\tPri={req.Privilege}\tPasswd={req.Password ?? ""}\tCard={req.CardNumber ?? ""}\tGrp=1\tTZ=0000000000000000\tVerify=0\tViceCard=\tExpires=0\tStartDatetime=0\tEndDatetime=0";
+                            string userInfoCmd = $"C:{admsQueue.NextCommandId()}:DATA UPDATE userinfo PIN={r.Pin}\tName={safeName}\tPri={req.Privilege}\tPasswd={req.Password ?? ""}\tCard={req.CardNumber ?? ""}\tGrp=1\tTZ=0000000000000000\tVerify=0\tViceCard=\tExpires=0\tStartDatetime=0\tEndDatetime=0";
                             string photoCmd = null;
                             if (!string.IsNullOrEmpty(req.FacePhoto))
                             {
                                 string base64 = req.FacePhoto.Contains(",") ? req.FacePhoto.Split(',')[1] : req.FacePhoto;
                                 byte[] imageBytes = Convert.FromBase64String(base64);
-                                photoCmd = $"C:{DateTime.Now.Ticks + 1}:DATA UPDATE biophoto PIN={r.Pin}\tType=9\tSize={imageBytes.Length}\tContent={base64}";
+                                photoCmd = $"C:{admsQueue.NextCommandId()}:DATA UPDATE biophoto PIN={r.Pin}\tType=9\tSize={imageBytes.Length}\tContent={base64}";
                             }
 
+                            var targetSns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                             foreach (var d in devices)
                             {
-                                if (d.connected && d.info != null && !string.IsNullOrEmpty((string)d.info.SerialNumber))
+                                if (d.connected && d.info != null && !string.IsNullOrEmpty(d.info.SerialNumber))
+                                    targetSns.Add(d.info.SerialNumber);
+                            }
+                            foreach (var admsDev in admsQueue.GetActiveDevices())
+                            {
+                                if (!string.IsNullOrEmpty(admsDev.SN))
+                                    targetSns.Add(admsDev.SN);
+                            }
+
+                            foreach (var sn in targetSns)
+                            {
+                                admsQueue.EnqueueCommand(sn, userInfoCmd);
+                                logSb.AppendLine($"[{now:HH:mm:ss}] PIN={r.Pin} -> Đã đưa lệnh ADMS userinfo vào hàng đợi cho SN={sn}.");
+                                if (photoCmd != null)
                                 {
-                                    string sn = (string)d.info.SerialNumber;
-                                    admsQueue.EnqueueCommand(sn, userInfoCmd);
-                                    logSb.AppendLine($"[{now:HH:mm:ss}] PIN={r.Pin} -> Đã đưa lệnh ADMS userinfo vào hàng đợi cho SN={sn}.");
-                                    if (photoCmd != null)
-                                    {
-                                        admsQueue.EnqueueCommand(sn, photoCmd);
-                                        logSb.AppendLine($"[{now:HH:mm:ss}] PIN={r.Pin} -> Đã đưa lệnh ADMS biophoto vào hàng đợi cho SN={sn}.");
-                                    }
+                                    admsQueue.EnqueueCommand(sn, photoCmd);
+                                    logSb.AppendLine($"[{now:HH:mm:ss}] PIN={r.Pin} -> Đã đưa lệnh ADMS biophoto vào hàng đợi cho SN={sn}.");
                                 }
                             }
                         }
@@ -697,6 +708,127 @@ public class UsersController : ControllerBase
         finally
         {
             if (transaction != null) await transaction.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// POST /api/users/push-faces-to-device — Đẩy user info + ảnh khuôn mặt từ DB sang thiết bị cụ thể qua ADMS
+    /// Body: { "serialNumber": "2145251301666", "onlyWithFace": true }
+    /// Dùng để đồng bộ sang máy mới (VD: MB80SL) mà không cần đăng ký lại từ đầu
+    /// </summary>
+    [HttpPost("push-faces-to-device")]
+    public async Task<IActionResult> PushFacesToDevice(
+        [FromBody] PushFacesRequest req,
+        [FromServices] ADMSQueueService admsQueue)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(req.SerialNumber))
+                return BadRequest(new { success = false, message = "Thiếu serialNumber" });
+
+            // Kiểm tra thiết bị đang kết nối ADMS không
+            var allDevices = _zk.GetAllDevicesStatus();
+            var targetDevice = allDevices.FirstOrDefault(d => 
+                d.connected && d.info != null && d.info.SerialNumber == req.SerialNumber);
+
+            if (targetDevice == null)
+                return BadRequest(new { success = false, message = $"Thiết bị SN={req.SerialNumber} không tồn tại hoặc chưa kết nối ADMS" });
+
+            // Lấy danh sách PIN trước (cực nhanh và nhẹ vì không load ảnh Base64)
+            IQueryable<UserEntity> baseQuery = _db.Users;
+            if (req.OnlyWithFace)
+                baseQuery = baseQuery.Where(u => u.FacePhoto != null && u.FacePhoto != "");
+
+            var allPins = await baseQuery.OrderBy(u => u.Pin).Select(u => u.Pin).ToListAsync();
+
+            if (allPins.Count == 0)
+                return Ok(new { success = true, message = "Không có user nào phù hợp để đẩy", pushed = 0 });
+
+            string sn = req.SerialNumber;
+            int pushedUser = 0;
+            int pushedFace = 0;
+            int skippedFace = 0;
+            var errors = new List<string>();
+
+            // Chạy từng batch (500 user/lần) bằng cách query theo danh sách PIN
+            // Cách này giải quyết triệt để lỗi MySQL đọc nhầm hàng tấn cột FacePhoto của các dòng bị Skip
+            int batchSize = 500;
+            for (int i = 0; i < allPins.Count; i += batchSize)
+            {
+                var pinChunk = allPins.Skip(i).Take(batchSize).ToList();
+
+                // Truy vấn lấy dữ liệu chi tiết (kể cả ảnh FacePhoto) cho đúng 500 user này
+                var usersBatch = await _db.Users
+                    .Where(u => pinChunk.Contains(u.Pin))
+                    .Select(u => new {
+                        u.Pin, u.Name, u.Privilege, u.Password, u.CardNumber, u.FacePhoto
+                    })
+                    .ToListAsync();
+
+                foreach (var user in usersBatch)
+                {
+                    try
+                    {
+                        // 1. Đẩy thông tin user
+                        string safeName = (user.Name ?? "").Replace("Đ", "D").Replace("đ", "d")
+                            .Normalize(System.Text.NormalizationForm.FormD);
+                        safeName = new string(safeName.Where(c => c <= 127).ToArray());
+                        if (string.IsNullOrWhiteSpace(safeName)) safeName = $"User_{user.Pin}";
+
+                        string userInfoCmd = $"C:{DateTime.Now.Ticks}:DATA UPDATE userinfo PIN={user.Pin}\tName={safeName}" +
+                            $"\tPri={user.Privilege}\tPasswd={user.Password ?? ""}\tCard={user.CardNumber ?? ""}" +
+                            $"\tGrp=1\tTZ=0000000000000000\tVerify=0\tViceCard=\tExpires=0\tStartDatetime=0\tEndDatetime=0";
+                        admsQueue.EnqueueCommand(sn, userInfoCmd);
+                        pushedUser++;
+
+                        // 2. Đẩy ảnh khuôn mặt (nếu có)
+                        if (!string.IsNullOrEmpty(user.FacePhoto))
+                        {
+                            try
+                            {
+                                string base64 = user.FacePhoto.Contains(",")
+                                    ? user.FacePhoto.Split(',')[1]
+                                    : user.FacePhoto;
+                                byte[] imageBytes = Convert.FromBase64String(base64);
+
+                                // Type=9: JPG photo — máy tự enroll khuôn mặt theo thuật toán riêng
+                                string photoCmd = $"C:{DateTime.Now.Ticks + 1}:DATA UPDATE biophoto PIN={user.Pin}" +
+                                    $"\tType=9\tSize={imageBytes.Length}\tContent={base64}";
+                                admsQueue.EnqueueCommand(sn, photoCmd);
+                                pushedFace++;
+                            }
+                            catch (Exception ex)
+                            {
+                                skippedFace++;
+                                errors.Add($"PIN={user.Pin}: lỗi ảnh — {ex.Message}");
+                            }
+                        }
+                        else
+                        {
+                            skippedFace++;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        errors.Add($"PIN={user.Pin}: {ex.Message}");
+                    }
+                }
+            }
+            return Ok(new
+            {
+                success = true,
+                message = $"Đã đưa vào hàng đợi ADMS: {pushedUser} user, {pushedFace} khuôn mặt cho thiết bị SN={sn}. Máy sẽ xử lý dần trong vài phút.",
+                targetDevice = new { sn, ip = targetDevice.ip, model = targetDevice.info?.Model },
+                pushedUser,
+                pushedFace,
+                skippedFace,
+                totalUsers = allPins.Count,
+                errors = errors.Take(20) // Chỉ trả tối đa 20 lỗi để tránh response quá dài
+            });
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, new { success = false, message = "Lỗi hệ thống: " + ex.Message, stack = ex.StackTrace });
         }
     }
 
@@ -813,4 +945,12 @@ public class CreateUserRequest
     public string? Dob { get; set; }
     public string? FacePhoto { get; set; }
     public string? Id { get; set; }
+}
+
+public class PushFacesRequest
+{
+    /// <summary>Serial Number của thiết bị đích (lấy từ /api/device/all-status)</summary>
+    public string SerialNumber { get; set; } = "";
+    /// <summary>Nếu true: chỉ đẩy user có ảnh khuôn mặt. Nếu false: đẩy tất cả user kể cả không có ảnh</summary>
+    public bool OnlyWithFace { get; set; } = true;
 }

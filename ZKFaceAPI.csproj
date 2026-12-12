@@ -10,9 +10,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Reference Include="zkemkeeper">
+    <Reference Include="Interop.zkemkeeper">
       <HintPath>libs\Interop.zkemkeeper.dll</HintPath>
       <EmbedInteropTypes>false</EmbedInteropTypes>
+      <Private>true</Private>
     </Reference>
   </ItemGroup>
 

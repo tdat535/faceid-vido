@@ -3,7 +3,9 @@
 // =====================================================
 
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using ZKFaceAPI.Data;
 using ZKFaceAPI.Services;
 using System.Collections.Generic;
 
@@ -15,33 +17,75 @@ public class LogsController : ControllerBase
 {
     private readonly ZKService _zk;
     private readonly IMemoryCache _cache;
-    public LogsController(ZKService zk, IMemoryCache cache)
+    private readonly AppDbContext _db;
+
+    public LogsController(ZKService zk, IMemoryCache cache, AppDbContext db)
     {
         _zk = zk;
         _cache = cache;
+        _db = db;
     }
 
-    /// <summary>GET /api/logs — Lấy tất cả bản ghi chấm công</summary>
+    /// <summary>GET /api/logs — Lấy bản ghi chấm công từ MySQL (hỗ trợ date=YYYY-MM-DD, month=YYYY-MM hoặc date=all)</summary>
     [HttpGet]
-    public IActionResult GetAll([FromQuery] string? date = null)
+    public IActionResult GetAll([FromQuery] string? date = null, [FromQuery] string? month = null, [FromQuery] string? limit = null)
     {
-        // if (!_zk.IsConnected)
-        //     return BadRequest(new { success = false, message = "Chưa kết nối thiết bị" });
         try
         {
-            var logs = _cache.Get<List<ZKFaceAPI.Services.AttendanceLog>>("LatestLogs");
-            if (logs == null)
+            List<ZKFaceAPI.Services.AttendanceLog> logs = new();
+
+            try
             {
-                // Nếu Background Service chưa kịp lấy dữ liệu (Server vừa khởi động),
-                // trả về mảng rỗng ngay lập tức để không bị đứng chờ dẫn đến Timeout trên App.
-                // Vài giây sau Background Service sẽ tự động cập nhật cache.
-                logs = new List<ZKFaceAPI.Services.AttendanceLog>();
+                var query = _db.AttendanceRecords.AsNoTracking();
+
+                if (!string.IsNullOrWhiteSpace(month) &&
+                    DateTime.TryParseExact(month.Trim() + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var monthStart))
+                {
+                    var monthEnd = monthStart.AddMonths(1);
+                    query = query.Where(r => r.Timestamp >= monthStart && r.Timestamp < monthEnd);
+                }
+                else if (date != "all")
+                {
+                    DateTime targetDate = DateTime.Today;
+                    if (!string.IsNullOrEmpty(date) && DateTime.TryParse(date, out var parsed))
+                    {
+                        targetDate = parsed.Date;
+                    }
+
+                    var nextDate = targetDate.AddDays(1);
+                    query = query.Where(r => r.Timestamp >= targetDate && r.Timestamp < nextDate);
+                }
+                else if (limit != "all")
+                {
+                    // Khi lấy "all", lấy 5.000 bản ghi mới nhất để bảo vệ server và trình duyệt
+                    query = query.Take(5000);
+                }
+
+                logs = query.OrderByDescending(r => r.Timestamp).Select(r => new ZKFaceAPI.Services.AttendanceLog
+                {
+                    Pin = r.Pin,
+                    Timestamp = r.Timestamp,
+                    InOutMode = r.InOutMode,
+                    VerifyMode = r.VerifyMode
+                }).ToList();
+
+                // Lọc bỏ trùng lặp nếu có 2 bản ghi cùng 1 giây (ví dụ Mode 255 và Mode 0 từ 2 máy khác nhau)
+                logs = logs.GroupBy(l => new { l.Pin, l.Timestamp })
+                           .Select(g => g.First())
+                           .OrderByDescending(l => l.Timestamp)
+                           .ToList();
             }
-            else
+            catch
             {
-                // Tối ưu hóa: Chỉ lấy log của ngày hôm nay (hoặc ngày được yêu cầu)
-                // để tránh App Flutter/React tải toàn bộ lịch sử điểm danh (rất nặng và chậm)
-                if (date != "all")
+                // Dự phòng: Nếu kết nối DB có sự cố, đọc từ RAM Cache
+                logs = _cache.Get<List<ZKFaceAPI.Services.AttendanceLog>>("LatestLogs") ?? new List<ZKFaceAPI.Services.AttendanceLog>();
+                if (!string.IsNullOrWhiteSpace(month) &&
+                    DateTime.TryParseExact(month.Trim() + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var monthStart))
+                {
+                    var monthEnd = monthStart.AddMonths(1);
+                    logs = logs.Where(l => l.Timestamp >= monthStart && l.Timestamp < monthEnd).ToList();
+                }
+                else if (date != "all")
                 {
                     DateTime targetDate = DateTime.Today;
                     if (!string.IsNullOrEmpty(date) && DateTime.TryParse(date, out var parsed))
@@ -51,7 +95,12 @@ public class LogsController : ControllerBase
                     logs = logs.Where(l => l.Timestamp.Date == targetDate).ToList();
                 }
             }
-            return Ok(new { success = true, count = logs.Count, data = logs });
+
+            return Ok(new { 
+                success = true, 
+                count = logs.Count, 
+                data = logs
+            });
         }
         catch (Exception ex)
         {

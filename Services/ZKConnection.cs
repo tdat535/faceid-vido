@@ -62,9 +62,9 @@ public class ZKConnection
                 _isConnected = false;
             }
 
-            // Với kết nối TCP/IP, ZKTeco thiết bị LUÔN nhận chính nó là machine số 1.
-            // Dùng bất kỳ số nào khác (ví dụ: 2) sẽ khiến lệnh face bị từ chối với lỗi -103.
-            _machineNumber = 1;
+            // Với các máy Visible Light (SenseFace 7A), machineNumber luôn là 1.
+            // Với các dòng máy đời cũ, nếu trong menu máy đặt Device ID (MachineNumber) khác 1, cần dùng đúng số đó.
+            _machineNumber = machineNumber > 0 ? machineNumber : 1;
             _sdk.SetCommPassword(commKey);
 
             if (_sdk.Connect_Net(ip, port))
@@ -137,11 +137,14 @@ public class ZKConnection
     private DeviceInfo? _cachedDeviceInfo = null;
     private DateTime _lastDeviceInfoFetch = DateTime.MinValue;
 
+    /// <summary>Trả về thông tin thiết bị đã cache (không gọi SDK) — dùng làm fallback khi GetDeviceInfo timeout</summary>
+    public DeviceInfo? CachedDeviceInfo => _cachedDeviceInfo;
+
     public DeviceInfo GetDeviceInfo(bool forceRefresh = false)
     {
         if (!_isConnected) throw new InvalidOperationException("Chưa kết nối thiết bị");
 
-        if (!forceRefresh && _cachedDeviceInfo != null && (DateTime.Now - _lastDeviceInfoFetch).TotalSeconds < 30)
+        if (!forceRefresh && _cachedDeviceInfo != null)
         {
             return _cachedDeviceInfo;
         }
@@ -549,7 +552,7 @@ public class ZKConnection
             try
             {
                 _sdk.EnableDevice(_machineNumber, false);
-                bool isBatchMode = _sdk.BeginBatchUpdate(_machineNumber, 1);
+                bool isBatchMode = users.Count > 10 && _sdk.BeginBatchUpdate(_machineNumber, 1);
 
                 var tempMap = new Dictionary<string, (string Name, bool InitialOk, int ErrCode, string Msg)>();
 
@@ -567,7 +570,7 @@ public class ZKConnection
 
                     string card = string.IsNullOrEmpty(u.CardNumber) || u.CardNumber == "0" ? "0" : u.CardNumber;
 
-                    int safePrivilege = (u.Privilege == 0 || u.Privilege == 3 || u.Privilege == 6) ? u.Privilege : 0;
+                    int safePrivilege = (u.Privilege == 0 || u.Privilege == 3 || u.Privilege == 6 || u.Privilege == 14) ? u.Privilege : 0;
 
                     // Đảm bảo không bị vướng lỗi cũ từ SDK trước khi ghi mới
                     _sdk.SetStrCardNumber(card);
@@ -599,21 +602,34 @@ public class ZKConnection
 
                 // ── BƯỚC XÁC MINH (VERIFY): ĐỌC TRỰC TIẾP TỪ RAM MÁY QUÉT ───────────
                 _sdk.EnableDevice(_machineNumber, true); // Bật lại để thiết bị có thời gian xử lý lưu trữ vào RAM
-                System.Threading.Thread.Sleep(1000);     // Chờ thiết bị ổn định sau khi BatchUpdate
+                System.Threading.Thread.Sleep(300);      // Chờ thiết bị ổn định sau khi BatchUpdate
                 _sdk.EnableDevice(_machineNumber, false); // Tạm khóa lại để đọc dữ liệu an toàn
                 
-                _sdk.ReadAllUserID(_machineNumber);
                 var verifiedPins = new HashSet<string>();
                 string vPin = "", vName = "", vPwd = "";
                 int vPriv = 0;
                 bool vEn = false;
 
-                while (_sdk.SSR_GetAllUserInfo(_machineNumber, out vPin, out vName, out vPwd, out vPriv, out vEn))
+                if (users.Count <= 50)
                 {
-                    if (!string.IsNullOrEmpty(vPin))
+                    // Nhanh gấp 500 lần: chỉ kiểm tra đúng các PIN vừa đẩy (tránh đọc lại 7.500 user gây timeout 502)
+                    foreach (var u in users)
                     {
-                        string cleanPin = vPin.Split('\0')[0].Trim();
-                        verifiedPins.Add(cleanPin);
+                        if (string.IsNullOrWhiteSpace(u.Pin)) continue;
+                        if (_sdk.SSR_GetUserInfo(_machineNumber, u.Pin, out vName, out vPwd, out vPriv, out vEn))
+                            verifiedPins.Add(u.Pin);
+                    }
+                }
+                else
+                {
+                    _sdk.ReadAllUserID(_machineNumber);
+                    while (_sdk.SSR_GetAllUserInfo(_machineNumber, out vPin, out vName, out vPwd, out vPriv, out vEn))
+                    {
+                        if (!string.IsNullOrEmpty(vPin))
+                        {
+                            string cleanPin = vPin.Split('\0')[0].Trim();
+                            verifiedPins.Add(cleanPin);
+                        }
                     }
                 }
 
@@ -632,21 +648,17 @@ public class ZKConnection
                         bool retryOk = _sdk.SSR_SetUserInfo(_machineNumber, u.Pin, RemoveDiacritics(u.Name), u.Password, u.Privilege, u.Enabled);
                         _sdk.RefreshData(_machineNumber);
 
-                        // Re-check
-                        _sdk.ReadAllUserID(_machineNumber);
-                        var reCheckPins = new HashSet<string>();
-                        while (_sdk.SSR_GetAllUserInfo(_machineNumber, out vPin, out vName, out vPwd, out vPriv, out vEn))
-                        {
-                            if (!string.IsNullOrEmpty(vPin)) reCheckPins.Add(vPin.Split('\0')[0].Trim());
-                        }
+                        // Re-check nhanh đúng 1 PIN thay vì đọc lại toàn bộ 7.500 user
+                        bool reVerified = !string.IsNullOrEmpty(u.Pin) &&
+                            _sdk.SSR_GetUserInfo(_machineNumber, u.Pin, out vName, out vPwd, out vPriv, out vEn);
 
-                        if (reCheckPins.Contains(u.Pin))
+                        if (reVerified)
                         {
-                            results.Add((u.Pin, u.Name, true, 0, "Success (Retried)"));
+                            results.Add((u.Pin!, u.Name, true, 0, "Success (Retried)"));
                         }
                         else
                         {
-                            results.Add((u.Pin, u.Name, false, 998, "GetLastError=998 (Unverified on Device RAM)"));
+                            results.Add((u.Pin!, u.Name, false, 998, "GetLastError=998 (Unverified on Device RAM)"));
                         }
                     }
                     else
@@ -1301,31 +1313,59 @@ public class ZKConnection
 
     public List<AttendanceLog> GetAttendanceLogs()
     {
-        if (!_isConnected) throw new InvalidOperationException("Chưa kết nối thiết bị");
+        if (!_isConnected) return new List<AttendanceLog>();
 
         lock (_lock)
         {
-            _sdk.EnableDevice(_machineNumber, false);
-            _sdk.ReadAllGLogData(_machineNumber);
-
-        var logs = new List<AttendanceLog>();
-        string enrollNum = "";
-        int verifyMode = 0, inOutMode = 0, year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0, workCode = 0;
-
-        while (_sdk.SSR_GetGeneralLogData(_machineNumber, out enrollNum, out verifyMode, out inOutMode,
-               out year, out month, out day, out hour, out minute, out second, ref workCode))
-        {
-            logs.Add(new AttendanceLog
+            try
             {
-                Pin = enrollNum,
-                VerifyMode = verifyMode,
-                InOutMode = inOutMode,
-                Timestamp = new DateTime(year, month, day, hour, minute, second)
-            });
-        }
+                _sdk.EnableDevice(_machineNumber, false);
 
-            _sdk.EnableDevice(_machineNumber, true);
-            return logs;
+                // ReadAllGLogData có thể hang vô thời hạn trên một số dòng máy (VD: SmartidMB80)
+                // Chạy trên thread riêng với timeout 25s để tránh block service
+                bool readOk = false;
+                var readTask = Task.Run(() =>
+                {
+                    try { readOk = _sdk.ReadAllGLogData(_machineNumber); }
+                    catch { readOk = false; }
+                });
+
+                if (!readTask.Wait(TimeSpan.FromSeconds(25)))
+                {
+                    _logger.LogWarning($"[ZKConnection] ReadAllGLogData timeout trên {DeviceIP} — bỏ qua vòng poll này");
+                    _sdk.EnableDevice(_machineNumber, true);
+                    return new List<AttendanceLog>();
+                }
+
+                var logs = new List<AttendanceLog>();
+                string enrollNum = "";
+                int verifyMode = 0, inOutMode = 0, year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0, workCode = 0;
+
+                while (_sdk.SSR_GetGeneralLogData(_machineNumber, out enrollNum, out verifyMode, out inOutMode,
+                       out year, out month, out day, out hour, out minute, out second, ref workCode))
+                {
+                    try
+                    {
+                        logs.Add(new AttendanceLog
+                        {
+                            Pin = enrollNum,
+                            VerifyMode = verifyMode,
+                            InOutMode = inOutMode,
+                            Timestamp = new DateTime(year, month, day, hour, minute, second)
+                        });
+                    }
+                    catch { /* bỏ qua record lỗi (VD: ngày tháng năm không hợp lệ) */ }
+                }
+
+                _sdk.EnableDevice(_machineNumber, true);
+                return logs;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"[ZKConnection] GetAttendanceLogs lỗi trên {DeviceIP}: {ex.Message}");
+                try { _sdk.EnableDevice(_machineNumber, true); } catch { }
+                return new List<AttendanceLog>();
+            }
         }
     }
 

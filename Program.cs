@@ -32,8 +32,10 @@ try
     builder.Services.AddSingleton<ADMSQueueService>();
     builder.Services.AddHostedService<AttendancePollingService>();
 
-    // Chạy ngầm tiến trình đồng bộ dữ liệu khuôn mặt từ ZKTeco xuống Database (cứ mỗi 10 phút quét 1 lần)
-    builder.Services.AddHostedService<FaceSyncBackgroundService>();
+    // Đã tắt FaceSyncBackgroundService: COM SDK cũ không đọc được khuôn mặt Visible Light (BioType 9),
+    // chạy GetAllUsers/LoadAllFacesToMemory mỗi 10 phút trên 4 máy (~30.000 user) gây treo/deadlock toàn bộ API.
+    // Dữ liệu mặt & user hiện đã được đồng bộ realtime qua Cloud ADMS (/iclock/cdata).
+    // builder.Services.AddHostedService<FaceSyncBackgroundService>();
 
     // ---- MySQL Database ----
     var connStr = builder.Configuration.GetConnectionString("MySql");

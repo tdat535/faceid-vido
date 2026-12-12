@@ -14,20 +14,23 @@ public class DeviceController : ControllerBase
 {
     private readonly ZKService _zk;
     private readonly IConfiguration _config;
+    private readonly ADMSQueueService _queueService;
 
-    public DeviceController(ZKService zk, IConfiguration config)
+    public DeviceController(ZKService zk, IConfiguration config, ADMSQueueService queueService)
     {
         _zk = zk;
         _config = config;
+        _queueService = queueService;
     }
 
     /// <summary>GET /api/device/status — Trạng thái kết nối hiện tại</summary>
     [HttpGet("status")]
     public IActionResult GetStatus()
     {
+        bool hasAdms = _queueService.GetActiveDevices().Any();
         return Ok(new
         {
-            connected = _zk.IsConnected,
+            connected = _zk.IsConnected || hasAdms,
             machineNumber = _zk.MachineNumber
         });
     }
@@ -38,34 +41,25 @@ public class DeviceController : ControllerBase
     {
         var configuredDevices = _config.GetSection("ZKDevices").Get<List<ZKDeviceConfig>>() ?? new List<ZKDeviceConfig>();
         
-        // Convert to dynamic list for easy manipulation
-        var allDevices = configuredDevices.Select(c => new
+        var allDevices = configuredDevices.Select(c => new DeviceStatusDto
         {
             ip = c.IP,
             connected = false,
-            info = (object?)null
+            info = null
         }).ToList();
 
-        var connectedDevices = _zk.GetAllDevicesStatus() as List<dynamic>; // It returns List<object> with dynamic properties in ZKService
+        var connectedDevices = _zk.GetAllDevicesStatus();
 
-        // Merge connected status and any manual connections not in config
-        var resultList = new List<object>();
+        var resultList = new List<DeviceStatusDto>();
 
         foreach (var cDev in allDevices)
         {
-            // Find if this configured IP is actually connected
-            // Using reflection/dynamic since ZKService returned anonymous types cast to object
-            var activeConn = connectedDevices?.FirstOrDefault(d => 
-            {
-                var type = d.GetType();
-                var ipProp = type.GetProperty("ip");
-                return ipProp != null && (string)ipProp.GetValue(d) == cDev.ip;
-            });
+            var activeConn = connectedDevices.FirstOrDefault(d => d.ip == cDev.ip);
 
             if (activeConn != null)
             {
                 resultList.Add(activeConn);
-                connectedDevices?.Remove(activeConn); // Mark as processed
+                connectedDevices.Remove(activeConn); // Mark as processed
             }
             else
             {
@@ -73,12 +67,48 @@ public class DeviceController : ControllerBase
             }
         }
 
-        // Add remaining manual connections that weren't in appsettings.json
-        if (connectedDevices != null)
+        foreach (var activeConn in connectedDevices)
         {
-            foreach (var activeConn in connectedDevices)
+            resultList.Add(activeConn);
+        }
+
+        // Tự động nhận diện và hiển thị các máy kết nối qua Cloud ADMS
+        var activeAdms = _queueService.GetActiveDevices();
+        foreach (var adms in activeAdms)
+        {
+            var existing = resultList.FirstOrDefault(d => 
+                (!string.IsNullOrEmpty(adms.IPAddress) && d.ip == adms.IPAddress) || 
+                (d.info != null && !string.IsNullOrEmpty(d.info.SerialNumber) && d.info.SerialNumber.Equals(adms.SN, StringComparison.OrdinalIgnoreCase)));
+
+            if (existing != null)
             {
-                resultList.Add(activeConn);
+                // Nếu TCP 4370 đang rớt nhưng máy vẫn online ADMS đều đặn -> báo Online luôn
+                if (!existing.connected)
+                {
+                    existing.connected = true;
+                    existing.info ??= new DeviceInfo
+                    {
+                        Model = "ZKTeco (ADMS Online)",
+                        SerialNumber = adms.SN,
+                        Platform = "ADMS Push Protocol",
+                        Vendor = "ZKTeco"
+                    };
+                }
+            }
+            else
+            {
+                resultList.Add(new DeviceStatusDto
+                {
+                    ip = !string.IsNullOrEmpty(adms.IPAddress) ? adms.IPAddress : $"Cloud ({adms.SN})",
+                    connected = true,
+                    info = new DeviceInfo
+                    {
+                        Model = "ZKTeco (Cloud ADMS)",
+                        SerialNumber = adms.SN,
+                        Platform = "ADMS Push Protocol",
+                        Vendor = "ZKTeco"
+                    }
+                });
             }
         }
 
@@ -139,17 +169,36 @@ public class DeviceController : ControllerBase
     [HttpGet("info")]
     public IActionResult GetInfo()
     {
-        if (!_zk.IsConnected)
-            return BadRequest(new { success = false, message = "Chưa kết nối thiết bị" });
-        try
+        if (_zk.IsConnected)
         {
-            var info = _zk.GetDeviceInfo();
-            return Ok(new { success = true, data = info });
+            try
+            {
+                var info = _zk.GetDeviceInfo();
+                return Ok(new { success = true, data = info });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { success = false, message = ex.Message });
+            }
         }
-        catch (Exception ex)
+
+        var activeAdms = _queueService.GetActiveDevices().FirstOrDefault();
+        if (activeAdms != null)
         {
-            return StatusCode(500, new { success = false, message = ex.Message });
+            return Ok(new
+            {
+                success = true,
+                data = new DeviceInfo
+                {
+                    Model = "ZKTeco (Cloud ADMS)",
+                    SerialNumber = activeAdms.SN,
+                    Platform = "ADMS Push Protocol",
+                    Vendor = "ZKTeco"
+                }
+            });
         }
+
+        return BadRequest(new { success = false, message = "Chưa kết nối thiết bị" });
     }
 
     /// <summary>GET /api/device/diagnose-face — Chẩn đoán Face Algorithm trên tất cả các máy</summary>

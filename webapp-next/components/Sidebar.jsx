@@ -4,22 +4,23 @@ import React from 'react';
 import { 
   LayoutDashboard, 
   Users, 
+  Briefcase,
   Camera, 
   Cpu, 
   RefreshCw, 
   FileText, 
   LogOut, 
-  ShieldCheck 
+  ShieldCheck
 } from 'lucide-react';
 import { clearAuthSession } from '@/lib/api';
 
 export default function Sidebar({ currentView, setCurrentView, deviceConnected, userSession, onLogout, isOpen, onClose }) {
   const navItems = [
     { id: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard },
-    { id: 'users', label: 'Người dùng', icon: Users },
+    { id: 'employees', label: 'Cán bộ / GV', icon: Briefcase },
+    { id: 'users', label: 'Sinh viên (App)', icon: Users },
     { id: 'capture', label: 'Khuôn mặt', icon: Camera },
     { id: 'device', label: 'Kết nối thiết bị', icon: Cpu },
-    { id: 'sync', label: 'Đồng bộ dữ liệu', icon: RefreshCw },
     { id: 'logs', label: 'Nhật ký điểm danh', icon: FileText }
   ];
 

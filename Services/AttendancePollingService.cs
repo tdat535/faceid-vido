@@ -21,8 +21,8 @@ public class AttendancePollingService : BackgroundService
     // Lưu thời điểm chấm công cuối cùng đã xử lý để tránh bắn Noti trùng lặp
     private DateTime _lastCheckedTime = DateTime.Now.AddMinutes(-1);
 
-    // Polling mỗi 10 giây
-    private const int PollIntervalSeconds = 10;
+    // Polling dự phòng mỗi 60 giây (tránh chiếm giữ lock COM liên tục làm nghẽn thiết bị)
+    private const int PollIntervalSeconds = 60;
 
     // Thử reconnect mỗi 30 giây khi mất kết nối (tránh spam)
     private const int ReconnectIntervalSeconds = 30;
@@ -52,53 +52,15 @@ public class AttendancePollingService : BackgroundService
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(PollIntervalSeconds), stoppingToken);
+                await Task.Delay(TimeSpan.FromSeconds(ReconnectIntervalSeconds), stoppingToken);
 
                 // ---- AUTO-RECONNECT ----
+                // Chỉ chạy reconnect khi mất kết nối.
+                // Tuyệt đối KHÔNG chạy GetAttendanceLogs() định kỳ vì thiết bị đã có OnRealtimeAttendance (RegEvent)
+                // và Cloud ADMS đẩy realtime. Việc quét 136.000 log định kỳ qua COM SDK gây nghẽn luồng và deadlock thiết bị.
                 if (!_zkService.IsConnected)
                 {
                     await TryAutoReconnectAsync();
-                    continue;
-                }
-
-                // ---- POLLING ----
-                var logs = _zkService.GetAttendanceLogs();
-                
-                // Tránh tình trạng Polling Service ghi đè (overwrite) mất dữ liệu điểm danh
-                // vừa được đẩy lên theo đường Push API (ADMS) ở IclockController.
-                var existingLogs = _cache.Get<List<ZKFaceAPI.Services.AttendanceLog>>("LatestLogs") ?? new List<ZKFaceAPI.Services.AttendanceLog>();
-                var mergedLogs = existingLogs.Concat(logs)
-                    .GroupBy(l => new { l.Pin, l.Timestamp })
-                    .Select(g => g.First())
-                    .OrderBy(l => l.Timestamp)
-                    .ToList();
-
-                _cache.Set("LatestLogs", mergedLogs); // Save to cache for LogsController to read instantly
-
-                var newLogs = mergedLogs
-                    .Where(l => l.Timestamp > _lastCheckedTime)
-                    .OrderBy(l => l.Timestamp)
-                    .ToList();
-
-                _logger.LogDebug("[POLLING] Tong log tren may: {total}, Moi: {newCount}", logs.Count, newLogs.Count);
-
-                if (newLogs.Count > 0)
-                {
-                    _lastCheckedTime = newLogs.Max(l => l.Timestamp);
-
-                    WriteLog($"[POLLING] Phat hien {newLogs.Count} luot cham cong moi!");
-
-                    foreach (var log in newLogs)
-                    {
-                        try
-                        {
-                            await _notiService.ProcessAttendanceAsync(log.Pin, log.Timestamp, log.VerifyMode);
-                        }
-                        catch (Exception notiEx)
-                        {
-                            WriteLog($"[POLLING-NOTI-ERROR] PIN={log.Pin} | {notiEx.Message}");
-                        }
-                    }
                 }
             }
             catch (OperationCanceledException)

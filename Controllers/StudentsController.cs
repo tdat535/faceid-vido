@@ -38,6 +38,7 @@ public class StudentsController : ControllerBase
                 return Ok(new { success = true, count = (cached as System.Collections.IList)?.Count ?? 0, data = cached });
 
             var users = await _db.Users
+                .Where(u => !u.Pin.StartsWith("1701"))
                 .OrderBy(u => u.CreatedAt)
                 .Select(u => new
                 {
@@ -90,6 +91,7 @@ public class StudentsController : ControllerBase
                 return Ok(new { success = true, data = cached });
 
             var users = await _db.Users
+                .Where(u => !u.Pin.StartsWith("1701"))
                 .Select(u => new { pin = u.Pin, mssv = u.Mssv ?? "", name = u.Name })
                 .ToListAsync();
 
@@ -217,9 +219,15 @@ public class StudentsController : ControllerBase
                 .GroupBy(u => u.Pin)
                 .ToDictionary(g => g.Key, g => g.First());
 
+            // Lấy danh sách PIN cán bộ để không nhận nhầm vào bảng sinh viên
+            var empPins = await _db.Employees.Select(e => e.Pin).ToListAsync();
+            var empPinSet = new HashSet<string>(empPins);
+
             foreach (var req in users)
             {
                 if (string.IsNullOrEmpty(req.Pin)) continue;
+                // Bỏ qua cán bộ nếu không phải sinh viên có MSSV
+                if (empPinSet.Contains(req.Pin) && string.IsNullOrEmpty(req.Mssv)) continue;
 
                 var statusEnum = req.SyncStatus.HasValue 
                     ? (SyncStatus)req.SyncStatus.Value 
@@ -317,9 +325,15 @@ public class StudentsController : ControllerBase
                 .GroupBy(u => u.Pin)
                 .ToDictionary(g => g.Key, g => g.First());
 
+            // Lấy danh sách PIN cán bộ để không nhận nhầm vào bảng sinh viên
+            var empPins = await _db.Employees.Select(e => e.Pin).ToListAsync();
+            var empPinSet = new HashSet<string>(empPins);
+
             foreach (var req in users)
             {
                 if (string.IsNullOrEmpty(req.Pin)) continue;
+                // Bỏ qua cán bộ nếu không phải sinh viên có MSSV
+                if (empPinSet.Contains(req.Pin) && string.IsNullOrEmpty(req.Mssv)) continue;
 
                 if (existingByPin.TryGetValue(req.Pin, out var existing))
                 {
@@ -456,14 +470,14 @@ public class StudentsController : ControllerBase
                     byte[] imageBytes = Convert.FromBase64String(base64);
                     string command = $"C:1:DATA UPDATE biophoto PIN={req.Pin}\tType=9\tSize={imageBytes.Length}\tContent={base64}";
                     
-                    var devices = zk.GetAllDevicesStatus() as List<dynamic>;
+                    var devices = zk.GetAllDevicesStatus();
                     if (devices != null)
                     {
                         foreach (var d in devices)
                         {
-                            if (d.connected && d.info != null && !string.IsNullOrEmpty((string)d.info.SerialNumber))
+                            if (d.connected && d.info != null && !string.IsNullOrEmpty(d.info.SerialNumber))
                             {
-                                string serial = (string)d.info.SerialNumber;
+                                string serial = d.info.SerialNumber;
                                 admsQueue.EnqueueCommand(serial, command);
                                 message += $" Đã đẩy xuống {serial}.";
                             }
@@ -541,14 +555,14 @@ public class StudentsController : ControllerBase
 
                     string command = $"C:1:DATA UPDATE biophoto PIN={req.Pin}\tType=9\tSize={imageBytes.Length}\tContent={base64}";
                     
-                    var devices = zk.GetAllDevicesStatus() as List<dynamic>;
+                    var devices = zk.GetAllDevicesStatus();
                     if (devices != null)
                     {
                         foreach (var d in devices)
                         {
-                            if (d.connected && d.info != null && !string.IsNullOrEmpty((string)d.info.SerialNumber))
+                            if (d.connected && d.info != null && !string.IsNullOrEmpty(d.info.SerialNumber))
                             {
-                                string serial = (string)d.info.SerialNumber;
+                                string serial = d.info.SerialNumber;
                                 admsQueue.EnqueueCommand(serial, command);
                             }
                         }
@@ -602,8 +616,19 @@ public class StudentsController : ControllerBase
             int imported = 0, updated = 0;
             var now = DateTime.UtcNow;
 
+            // Danh sách mã PIN cán bộ trong bảng employees để TUYỆT ĐỐI KHÔNG kéo cán bộ vào bảng sinh viên
+            var empPins = await _db.Employees.Select(e => e.Pin).ToListAsync();
+            var empPinSet = new HashSet<string>(empPins);
+
             foreach (var u in deviceUsers)
             {
+                // Nếu mã PIN này thuộc danh sách Cán bộ và không phải sinh viên -> BỎ QUA NGAY
+                if (empPinSet.Contains(u.Pin))
+                {
+                    var isRealStudent = await _db.Users.AnyAsync(x => x.Pin == u.Pin && !string.IsNullOrEmpty(x.Mssv));
+                    if (!isRealStudent) continue;
+                }
+
                 var existing = await _db.Users.FirstOrDefaultAsync(x => x.Pin == u.Pin);
                 if (existing != null)
                 {

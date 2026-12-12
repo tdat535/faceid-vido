@@ -33,6 +33,7 @@ import ModalUser from '@/components/ModalUser';
 import ModalExcelPreview from '@/components/ModalExcelPreview';
 import ModalSyncHistory from '@/components/ModalSyncHistory';
 import ModalQuickAddUser from '@/components/ModalQuickAddUser';
+import EmployeesView from '@/components/EmployeesView';
 import { DB, API, getAuthSession, clearAuthSession } from '@/lib/api';
 
 let toastCounter = 0;
@@ -51,6 +52,7 @@ export default function MainPage() {
   const [currentView, setCurrentView] = useState('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [users, setUsers] = useState([]);
+  const [employees, setEmployees] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [userFilter, setUserFilter] = useState('all');
@@ -87,6 +89,14 @@ export default function MainPage() {
   const [excelDraft, setExcelDraft] = useState([]);
   const [attendanceLogs, setAttendanceLogs] = useState([]);
   const [logDateFilter, setLogDateFilter] = useState('');
+  const [logMonthExport, setLogMonthExport] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [isExportingMonth, setIsExportingMonth] = useState(false);
+  const [activeShift, setActiveShift] = useState('all');
+  const [logsPage, setLogsPage] = useState(1);
+  const logsPageSize = 50;
   const [isSyncHistoryOpen, setIsSyncHistoryOpen] = useState(false);
   const [syncHistoryData, setSyncHistoryData] = useState([]);
   const [nextPinForModal, setNextPinForModal] = useState('8816001');
@@ -118,6 +128,12 @@ export default function MainPage() {
   const loadInitialUsers = async () => {
     const dbUsers = await DB.loadUsers();
     setUsers(dbUsers);
+    try {
+      const empRes = await API.get('/employees');
+      if (empRes.ok && empRes.data?.data) {
+        setEmployees(empRes.data.data);
+      }
+    } catch { }
     return dbUsers;
   };
 
@@ -764,24 +780,23 @@ export default function MainPage() {
     setSyncHistoryData(data);
   };
 
-  // Fetch Attendance Logs from Device
-  const fetchLogs = async () => {
-    if (!deviceStatus.connected) {
-      showToast('Vui lòng kết nối thiết bị ZKTeco trước', 'warning');
-      return;
-    }
-    const res = await API.get('/logs?date=all');
+  // Fetch Attendance Logs from MySQL
+  const fetchLogs = async (overrideDate) => {
+    const targetDate = typeof overrideDate === 'string' ? overrideDate : logDateFilter;
+    const query = targetDate ? `date=${targetDate}` : 'date=all';
+    const res = await API.get(`/logs?${query}`);
     if (res.ok && res.data.success) {
       const sorted = res.data.data.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
       setAttendanceLogs(sorted);
+      setLogsPage(1);
       showToast(`Đã tải ${sorted.length} bản ghi chấm công`, 'success');
     } else {
       showToast(`Lỗi tải dữ liệu: ${res.data?.message || ''}`, 'error');
     }
   };
 
-  // Export Attendance Logs to Excel
-  const handleExportLogsExcel = () => {
+  // Export Attendance Logs to Excel (tự động tải từ MySQL nếu chưa có sẵn trong RAM)
+  const handleExportLogsExcel = async () => {
     let exportData = attendanceLogs;
     if (logDateFilter) {
       exportData = attendanceLogs.filter(log => {
@@ -791,20 +806,52 @@ export default function MainPage() {
       });
     }
 
+    // Nếu bảng hiện tại chưa có dữ liệu (chưa bấm Tải hoặc mới chọn ngày khác), tự gọi API MySQL lấy luôn
+    if (exportData.length === 0) {
+      const todayStr = (() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      })();
+      const fetchDate = logDateFilter || todayStr;
+      const res = await API.get(`/logs?date=${encodeURIComponent(fetchDate)}`);
+      if (res.ok && res.data?.success && Array.isArray(res.data.data)) {
+        exportData = res.data.data.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+        setAttendanceLogs(exportData);
+      }
+    }
+
+    if (activeShift === 'morning') {
+      exportData = exportData.filter(log => {
+        const d = new Date(log.timestamp);
+        const minutes = d.getHours() * 60 + d.getMinutes();
+        return minutes <= 11 * 60; // <= 11:00
+      });
+    } else if (activeShift === 'afternoon') {
+      exportData = exportData.filter(log => {
+        const d = new Date(log.timestamp);
+        const minutes = d.getHours() * 60 + d.getMinutes();
+        return minutes >= 11 * 60 + 45; // >= 11:45
+      });
+    }
+
     if (exportData.length === 0) {
       showToast('Không có dữ liệu điểm danh để xuất Excel!', 'warning');
       return;
     }
 
+    const userMap = new Map();
+    for (const e of employees) userMap.set(e.pin, e);
+    for (const u of users) userMap.set(u.pin, u);
+
     // Map format
     const formattedData = exportData.map(log => {
-      const user = users.find(u => u.pin === log.pin);
+      const user = userMap.get(log.pin);
       const d = new Date(log.timestamp);
       return {
         'Mã PIN': log.pin,
-        'MSSV': user ? (user.mssv || '') : '',
+        'MSSV': user ? (user.mssv || '—') : '',
         'Họ Tên': user ? user.name : 'Không xác định',
-        'Lớp': user ? (user.className || '') : '',
+        'Lớp / Bộ phận': user ? (user.className || user.department || '') : '',
         'Ngày sinh': user ? (user.dob || '') : '',
         'Ngày': d.toLocaleDateString('vi-VN'),
         'Giờ': d.toLocaleTimeString('vi-VN'),
@@ -830,9 +877,89 @@ export default function MainPage() {
 
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'DiemDanh');
-    const fileName = logDateFilter ? `Nhat_Ky_Diem_Danh_${logDateFilter}.xlsx` : 'Nhat_Ky_Diem_Danh.xlsx';
+    let fileDate = '';
+    if (logDateFilter) {
+      const [yy, mm, dd] = logDateFilter.split('-');
+      fileDate = `_${dd}-${mm}-${yy}`;
+    }
+    const shiftSuffix = activeShift === 'morning' ? '_CaSang' : activeShift === 'afternoon' ? '_CaChieu' : '';
+    const fileName = `Nhat_Ky_Diem_Danh${fileDate}${shiftSuffix}.xlsx`;
     XLSX.writeFile(wb, fileName);
-    showToast('Đã xuất file Excel điểm danh thành công!');
+    showToast(`Đã xuất file Excel điểm danh (${exportData.length.toLocaleString('vi-VN')} bản ghi)!`);
+  };
+
+  // Export Monthly Attendance Logs directly from MySQL
+  const handleExportMonthlyLogsExcel = async () => {
+    if (!logMonthExport) {
+      showToast('Vui lòng chọn tháng cần xuất!', 'warning');
+      return;
+    }
+    const [expYear, expMonth] = logMonthExport.split('-');
+    const displayMonth = `${expMonth}/${expYear}`;
+    const fileMonth = `${expMonth}-${expYear}`;
+    setIsExportingMonth(true);
+    try {
+      showToast(`⏳ Đang tải lịch sử điểm danh tháng ${displayMonth}...`);
+      const res = await API.get(`/logs?month=${encodeURIComponent(logMonthExport)}`);
+      if (!res.ok || !res.data?.success) {
+        showToast(`❌ Lỗi tải dữ liệu tháng ${displayMonth}: ${res.data?.message || ''}`, 'error');
+        return;
+      }
+
+      let exportData = res.data.data || [];
+      if (activeShift === 'morning') {
+        exportData = exportData.filter(log => {
+          const d = new Date(log.timestamp);
+          return d.getHours() * 60 + d.getMinutes() <= 11 * 60;
+        });
+      } else if (activeShift === 'afternoon') {
+        exportData = exportData.filter(log => {
+          const d = new Date(log.timestamp);
+          return d.getHours() * 60 + d.getMinutes() >= 11 * 60 + 45;
+        });
+      }
+
+      if (exportData.length === 0) {
+        showToast(`Không có dữ liệu điểm danh nào trong tháng ${displayMonth}!`, 'warning');
+        return;
+      }
+
+      // Tạo Map tra cứu O(1) để xuất hàng chục nghìn dòng không bị đơ trình duyệt
+      const userMap = new Map();
+      for (const e of employees) userMap.set(e.pin, e);
+      for (const u of users) userMap.set(u.pin, u);
+
+      const formattedData = exportData.map(log => {
+        const user = userMap.get(log.pin);
+        const d = new Date(log.timestamp);
+        return {
+          'Mã PIN': log.pin,
+          'MSSV': user ? (user.mssv || '—') : '',
+          'Họ Tên': user ? user.name : 'Không xác định',
+          'Lớp / Bộ phận': user ? (user.className || user.department || '') : '',
+          'Ngày sinh': user ? (user.dob || '') : '',
+          'Ngày': d.toLocaleDateString('vi-VN'),
+          'Giờ': d.toLocaleTimeString('vi-VN'),
+          'Phương thức': log.verifyModeLabel || 'Khuôn mặt',
+          'Trạng thái': log.inOutLabel || 'Vào/Ra'
+        };
+      });
+
+      const ws = XLSX.utils.json_to_sheet(formattedData);
+      ws['!cols'] = [
+        { wch: 15 }, { wch: 16 }, { wch: 25 }, { wch: 18 },
+        { wch: 15 }, { wch: 15 }, { wch: 15 }, { wch: 20 }, { wch: 15 }
+      ];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, `Thang_${fileMonth}`);
+      const shiftSuffix = activeShift === 'morning' ? '_CaSang' : activeShift === 'afternoon' ? '_CaChieu' : '';
+      XLSX.writeFile(wb, `Nhat_Ky_Diem_Danh_Thang_${fileMonth}${shiftSuffix}.xlsx`);
+      showToast(`🎉 Đã xuất thành công ${exportData.length.toLocaleString('vi-VN')} bản ghi tháng ${displayMonth}!`);
+    } catch (err) {
+      showToast(`❌ Lỗi xuất Excel tháng: ${err.message}`, 'error');
+    } finally {
+      setIsExportingMonth(false);
+    }
   };
 
   // Export Users list to Excel
@@ -849,6 +976,7 @@ export default function MainPage() {
       'Họ và Tên': u.name || '',
       'MSSV': u.mssv || '',
       'Lớp': u.className || '',
+      'Ngày Sinh': u.dob || '',
       'Ngành': u.major || '',
       'Chức vụ': u.privilege >= 3 ? 'Quản trị viên' : 'Học sinh',
       'Khuôn mặt': u.hasFace ? 'Đã có' : 'Chưa có',
@@ -857,11 +985,12 @@ export default function MainPage() {
 
     const ws = XLSX.utils.json_to_sheet(formattedData);
     ws['!cols'] = [
-      { wch: 6 }, // STT
+      { wch: 6 },  // STT
       { wch: 14 }, // PIN
       { wch: 28 }, // Họ Tên
       { wch: 15 }, // MSSV
       { wch: 18 }, // Lớp
+      { wch: 15 }, // Ngày Sinh
       { wch: 20 }, // Ngành
       { wch: 16 }, // Chức vụ
       { wch: 15 }, // Khuôn mặt
@@ -894,16 +1023,22 @@ export default function MainPage() {
         <Topbar
           title={
             currentView === 'dashboard' ? 'Tổng quan Hệ thống' :
-              currentView === 'users' ? 'Quản lý Người dùng' :
-                currentView === 'capture' ? 'Khuôn mặt' :
-                  currentView === 'device' ? 'Cấu hình Thiết bị ZKTeco' :
-                    currentView === 'sync' ? 'Đồng bộ Dữ liệu' : 'Nhật ký Điểm danh'
+              currentView === 'employees' ? 'Quản lý Cán bộ / Giảng viên' :
+                currentView === 'users' ? 'Quản lý Sinh viên (App)' :
+                  currentView === 'capture' ? 'Khuôn mặt' :
+                    currentView === 'device' ? 'Cấu hình Thiết bị ZKTeco' :
+                      currentView === 'sync' ? 'Đồng bộ Dữ liệu' : 'Nhật ký Điểm danh'
           }
           userSession={userSession}
           onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
         />
 
         <div className="view-container">
+          {/* VIEW: EMPLOYEES */}
+          {currentView === 'employees' && (
+            <EmployeesView showToast={showToast} />
+          )}
+
           {/* VIEW: DASHBOARD */}
           {currentView === 'dashboard' && (
             <div>
@@ -1031,14 +1166,80 @@ export default function MainPage() {
                     <input type="file" accept=".xlsx, .xls" hidden onChange={(e) => { setExcelActionType('update'); handleExcelFileUpload(e); }} />
                   </label>
 
+                  {/* Nút Đồng bộ máy quét tích hợp trực tiếp trong trang Sinh viên */}
+                  <button 
+                    className="btn btn-secondary" 
+                    onClick={() => handleStartSync(false, false)}
+                    disabled={isSyncing}
+                    style={{ 
+                      borderColor: 'var(--primary)', 
+                      color: 'var(--primary)', 
+                      fontWeight: 700,
+                      backgroundColor: '#ffffff'
+                    }}
+                    title="Nạp sinh viên mới/chưa đồng bộ xuống các máy quét ZKTeco"
+                  >
+                    <RefreshCw style={{ width: 16, height: 16 }} className={isSyncing ? 'spin' : ''} />
+                    {isSyncing ? `Đang đồng bộ (${syncProgress}%)...` : 'Đồng bộ SV mới'}
+                    {!isSyncing && users.filter(u => !u.synced || u.syncStatusCode !== 1).length > 0 && (
+                      <span style={{
+                        backgroundColor: 'var(--primary)',
+                        color: '#ffffff',
+                        borderRadius: 10,
+                        padding: '1px 7px',
+                        fontSize: 11,
+                        marginLeft: 4,
+                        fontWeight: 700
+                      }}>
+                        {users.filter(u => !u.synced || u.syncStatusCode !== 1).length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button 
+                    className="btn btn-secondary" 
+                    onClick={() => {
+                      if (window.confirm(`Bạn có chắc muốn nạp TOÀN BỘ ${users.length} sinh viên xuống tất cả các máy quét (dành cho máy mới)?`)) {
+                        handleStartSync(false, true);
+                      }
+                    }}
+                    disabled={isSyncing}
+                    style={{ 
+                      borderColor: '#10b981', 
+                      color: '#059669', 
+                      fontWeight: 700,
+                      backgroundColor: '#ffffff'
+                    }}
+                    title="Nạp toàn bộ sinh viên trong CSDL xuống tất cả các máy (khuyên dùng khi mới gắn máy mới)"
+                  >
+                    <RefreshCw style={{ width: 16, height: 16 }} className={isSyncing ? 'spin' : ''} />
+                    Nạp tất cả SV (Máy mới)
+                  </button>
+
                   <button className="btn btn-primary" onClick={handleOpenAddUserModal}>
                     <Plus style={{ width: 16, height: 16 }} /> Thêm thủ công
                   </button>
-                  {/* <button className="btn btn-primary" onClick={() => setIsQuickAddModalOpen(true)} style={{ backgroundColor: '#10b981', borderColor: '#10b981' }}>
-                    ⚡ Thêm nhanh
-                  </button> */}
                 </div>
               </div>
+
+              {/* Progress bar khi đang đồng bộ */}
+              {isSyncing && (
+                <div style={{
+                  background: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                  borderRadius: 10,
+                  padding: '12px 16px',
+                  marginBottom: 16
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, fontWeight: 600, color: '#1e40af', marginBottom: 6 }}>
+                    <span>Đang tiến hành đẩy danh sách sinh viên xuống máy quét ZKTeco...</span>
+                    <span>{syncProgress}%</span>
+                  </div>
+                  <div style={{ height: 6, background: '#dbeafe', borderRadius: 3, overflow: 'hidden' }}>
+                    <div style={{ height: '100%', width: `${syncProgress}%`, background: 'var(--primary)', transition: 'width 0.3s' }} />
+                  </div>
+                </div>
+              )}
 
               {/* Filter Tabs */}
               <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
@@ -1331,6 +1532,20 @@ export default function MainPage() {
                         </div>
                       ))}
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
+                        <button 
+                          className="btn btn-primary w-full" 
+                          onClick={handleCrossSyncFaces}
+                          disabled={isSyncing}
+                          style={{
+                            padding: '11px 16px',
+                            fontWeight: 700,
+                            fontSize: 13,
+                            boxShadow: '0 4px 12px rgba(37, 99, 235, 0.25)'
+                          }}
+                        >
+                          <RefreshCw style={{ width: 16, height: 16 }} className={isSyncing ? 'spin' : ''} />
+                          {isSyncing ? 'Đang đồng bộ chéo khuôn mặt...' : '🔄 Đồng bộ chéo Khuôn mặt giữa TẤT CẢ các máy'}
+                        </button>
                         <button className="btn btn-secondary w-full" onClick={handleSyncTime}>
                           <Clock style={{ width: 16, height: 16 }} /> 🕒 Đồng bộ Giờ TẤT CẢ
                         </button>
@@ -1553,33 +1768,104 @@ export default function MainPage() {
               });
             }
 
+            if (activeShift === 'morning') {
+              filteredLogs = filteredLogs.filter(log => {
+                const d = new Date(log.timestamp);
+                const minutes = d.getHours() * 60 + d.getMinutes();
+                return minutes <= 11 * 60; // <= 11:00
+              });
+            } else if (activeShift === 'afternoon') {
+              filteredLogs = filteredLogs.filter(log => {
+                const d = new Date(log.timestamp);
+                const minutes = d.getHours() * 60 + d.getMinutes();
+                return minutes >= 11 * 60 + 45; // >= 11:45
+              });
+            }
+
+            const totalLogs = filteredLogs.length;
+            const totalPages = Math.ceil(totalLogs / logsPageSize) || 1;
+            const paginatedLogs = filteredLogs.slice((logsPage - 1) * logsPageSize, logsPage * logsPageSize);
+
             return (
               <div>
-                <div className="view-header">
+                <div className="view-header" style={{ flexWrap: 'wrap', gap: 12 }}>
                   <div>
                     <h1 className="view-title">Nhật ký Chấm công & Điểm danh</h1>
                     <p className="view-subtitle">Bản ghi quét khuôn mặt/thẻ từ máy quét ZKTeco</p>
                   </div>
-                  <div className="view-actions" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--bg-elevated)', padding: '6px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
-                      <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Lọc ngày:</span>
+                  <div className="view-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'var(--bg-elevated)', padding: '6px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
+                      <span style={{ fontSize: 13, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>Lọc ngày:</span>
                       <input
                         type="date"
                         value={logDateFilter}
-                        onChange={(e) => setLogDateFilter(e.target.value)}
+                        onChange={(e) => { const val = e.target.value; setLogDateFilter(val); setLogsPage(1); fetchLogs(val); }}
                         style={{ border: 'none', background: 'transparent', outline: 'none', fontFamily: 'inherit', color: 'var(--text-primary)' }}
                       />
-                      {logDateFilter && (
-                        <button onClick={() => setLogDateFilter('')} style={{ color: 'var(--red)', fontSize: 18, lineHeight: 1 }}>&times;</button>
-                      )}
+                      <button
+                        onClick={() => { if (logDateFilter) { setLogDateFilter(''); setLogsPage(1); fetchLogs(''); } }}
+                        title="Xóa lọc ngày"
+                        style={{ color: 'var(--red)', fontSize: 18, lineHeight: 1, width: 16, visibility: logDateFilter ? 'visible' : 'hidden', cursor: logDateFilter ? 'pointer' : 'default' }}
+                      >&times;</button>
                     </div>
-                    <button className="btn btn-secondary" onClick={fetchLogs}>
-                      <RefreshCw style={{ width: 16, height: 16 }} /> Tải dữ liệu từ ZKTeco
+                    <button className="btn btn-primary" onClick={handleExportLogsExcel} style={{ whiteSpace: 'nowrap' }}>
+                      <Download style={{ width: 16, height: 16 }} /> Xuất Excel Ngày
                     </button>
-                    <button className="btn btn-primary" onClick={handleExportLogsExcel}>
-                      <Download style={{ width: 16, height: 16 }} /> Xuất File Excel
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'var(--bg-elevated)', padding: '6px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
+                      <select
+                        value={(logMonthExport || '2026-12').split('-')[1]}
+                        onChange={(e) => {
+                          const y = (logMonthExport || '2026-12').split('-')[0];
+                          setLogMonthExport(`${y}-${e.target.value}`);
+                        }}
+                        style={{ border: 'none', background: 'transparent', outline: 'none', fontFamily: 'inherit', color: 'var(--text-primary)', fontWeight: 500, cursor: 'pointer' }}
+                      >
+                        {Array.from({ length: 12 }, (_, idx) => {
+                          const mm = String(idx + 1).padStart(2, '0');
+                          return <option key={mm} value={mm} style={{ background: 'var(--bg-card)', color: 'var(--text-primary)' }}>Tháng {idx + 1}</option>;
+                        })}
+                      </select>
+                      <span style={{ color: 'var(--text-muted)' }}>/</span>
+                      <select
+                        value={(logMonthExport || '2026-12').split('-')[0]}
+                        onChange={(e) => {
+                          const m = (logMonthExport || '2026-12').split('-')[1];
+                          setLogMonthExport(`${e.target.value}-${m}`);
+                        }}
+                        style={{ border: 'none', background: 'transparent', outline: 'none', fontFamily: 'inherit', color: 'var(--text-primary)', fontWeight: 500, cursor: 'pointer' }}
+                      >
+                        {[2025, 2026, 2027, 2028].map(y => (
+                          <option key={y} value={String(y)} style={{ background: 'var(--bg-card)', color: 'var(--text-primary)' }}>Năm {y}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      className="btn btn-primary"
+                      onClick={handleExportMonthlyLogsExcel}
+                      disabled={isExportingMonth}
+                      style={{ background: 'linear-gradient(135deg, #059669, #10b981)', whiteSpace: 'nowrap' }}
+                    >
+                      <Download style={{ width: 16, height: 16 }} />
+                      {isExportingMonth ? 'Đang xuất tháng...' : 'Xuất Excel Tháng'}
                     </button>
                   </div>
+                </div>
+
+                {/* Filter Tabs for Shifts */}
+                <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+                  {[
+                    { id: 'all', label: 'Tất cả các ca' },
+                    { id: 'morning', label: 'Ca Sáng (Đến 11h00)' },
+                    { id: 'afternoon', label: 'Ca Chiều (Từ 11h45)' }
+                  ].map(f => (
+                    <button
+                      key={f.id}
+                      className={`filter-btn ${activeShift === f.id ? 'active' : ''}`}
+                      onClick={() => { setActiveShift(f.id); setLogsPage(1); }}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
 
                 <div className="user-table-wrapper">
@@ -1600,7 +1886,7 @@ export default function MainPage() {
                       {attendanceLogs.length === 0 ? (
                         <tr>
                           <td colSpan="8" style={{ textAlign: 'center', padding: 40, color: 'var(--text-muted)' }}>
-                            Nhấn nút Tải dữ liệu từ thiết bị ZKTeco để hiển thị bản ghi mới nhất
+                            Chọn ngày ở ô Lọc ngày phía trên để xem dữ liệu điểm danh
                           </td>
                         </tr>
                       ) : filteredLogs.length === 0 ? (
@@ -1610,8 +1896,8 @@ export default function MainPage() {
                           </td>
                         </tr>
                       ) : (
-                        filteredLogs.map((log, idx) => {
-                          const user = users.find(u => u.pin === log.pin);
+                        paginatedLogs.map((log, idx) => {
+                          const user = users.find(u => u.pin === log.pin) || employees.find(e => e.pin === log.pin);
                           const d = new Date(log.timestamp);
                           return (
                             <tr key={idx}>
@@ -1622,7 +1908,9 @@ export default function MainPage() {
                               <td style={{ fontWeight: 500 }}>{log.pin}</td>
                               <td style={{ color: user?.mssv ? 'var(--text-primary)' : 'var(--text-muted)' }}>{user?.mssv || '—'}</td>
                               <td>{user ? user.name : <span style={{ color: 'var(--text-muted)' }}>Không xác định</span>}</td>
-                              <td style={{ color: user?.className ? 'var(--text-primary)' : 'var(--text-muted)' }}>{user?.className || '—'}</td>
+                              <td style={{ color: user?.className || user?.department ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                                {user?.className || user?.department || '—'}
+                              </td>
                               <td style={{ color: user?.dob ? 'var(--text-primary)' : 'var(--text-muted)' }}>{user?.dob || '—'}</td>
                               <td>{log.verifyModeLabel || 'Khuôn mặt/Vân tay'}</td>
                               <td>{log.inOutLabel || 'Vào/Ra'}</td>
@@ -1633,6 +1921,36 @@ export default function MainPage() {
                     </tbody>
                   </table>
                 </div>
+
+                {/* Pagination Controls */}
+                {totalLogs > logsPageSize && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, padding: '10px 16px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                      Hiển thị {((logsPage - 1) * logsPageSize) + 1} - {Math.min(logsPage * logsPageSize, totalLogs)} trên tổng số <strong style={{ color: 'var(--text-primary)' }}>{totalLogs.toLocaleString('vi-VN')}</strong> bản ghi
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <button
+                        className="btn btn-secondary"
+                        style={{ padding: '6px 12px', fontSize: 13 }}
+                        disabled={logsPage <= 1}
+                        onClick={() => setLogsPage(p => Math.max(1, p - 1))}
+                      >
+                        &larr; Trang trước
+                      </button>
+                      <span style={{ fontSize: 13, fontWeight: 600, padding: '0 8px' }}>
+                        Trang {logsPage} / {totalPages}
+                      </span>
+                      <button
+                        className="btn btn-secondary"
+                        style={{ padding: '6px 12px', fontSize: 13 }}
+                        disabled={logsPage >= totalPages}
+                        onClick={() => setLogsPage(p => Math.min(totalPages, p + 1))}
+                      >
+                        Trang sau &rarr;
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })()}

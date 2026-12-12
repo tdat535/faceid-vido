@@ -112,7 +112,7 @@ public class FaceController : ControllerBase
     /// Query param: sn (Serial Number của máy)
     /// </summary>
     [HttpPost("push-photo")]
-    public IActionResult PushPhotoAdms([FromBody] FaceUploadRequest req, [FromQuery] string? sn)
+    public IActionResult PushPhotoAdms([FromBody] FaceUploadRequest req, [FromQuery] string? sn, [FromQuery] bool deleteFirst = true)
     {
         if (string.IsNullOrEmpty(req.Pin) || string.IsNullOrEmpty(req.FaceDataBase64))
             return BadRequest(new { success = false, message = "Pin và FaceDataBase64 không được trống" });
@@ -125,16 +125,20 @@ public class FaceController : ControllerBase
             string base64 = req.FaceDataBase64.Contains(",") ? req.FaceDataBase64.Split(',')[1] : req.FaceDataBase64;
             byte[] imageBytes = System.Convert.FromBase64String(base64);
 
-            // Tạo lệnh cập nhật ảnh khuôn mặt (Visible Light Face) qua ADMS cho dòng máy mới (như Sense 7A)
-            // Dùng bảng 'biophoto' với Type=9 dành cho Visible Light Face.
-            string command = $"C:1:DATA UPDATE biophoto PIN={req.Pin}\tType=9\tSize={imageBytes.Length}\tContent={base64}";
-            
             var admsQueue = HttpContext.RequestServices.GetService(typeof(ADMSQueueService)) as ADMSQueueService;
             if (admsQueue == null)
             {
                 return StatusCode(500, new { success = false, message = "ADMSQueueService chưa được đăng ký." });
             }
 
+            if (deleteFirst)
+            {
+                // Xóa khuôn mặt lỗi/bị kẹt icon trước khi nạp ảnh mới
+                admsQueue.EnqueueCommand(sn, $"C:{admsQueue.NextCommandId()}:DATA DELETE biodata Pin={req.Pin}");
+            }
+
+            // Dùng bảng 'biophoto' với Type=9 + FileName để máy tự trích xuất template đúng MajorVer của máy
+            string command = $"C:{admsQueue.NextCommandId()}:DATA UPDATE biophoto PIN={req.Pin}\tFileName={req.Pin}.jpg\tType=9\tSize={imageBytes.Length}\tContent={base64}";
             admsQueue.EnqueueCommand(sn, command);
 
             return Ok(new { success = true, message = $"Đã đưa lệnh tải ảnh cho PIN {req.Pin} vào hàng đợi của thiết bị {sn}" });
@@ -194,56 +198,212 @@ public class FaceController : ControllerBase
 
     /// <summary>
     /// POST /api/face/sync-all
-
-    /// Tự động quét và đồng bộ chéo khuôn mặt giữa tất cả các máy đang kết nối.
-    /// Nếu máy A có khuôn mặt của nhân viên X mà máy B chưa có, khuôn mặt sẽ được sao chép sang máy B.
+    /// Đồng bộ chéo khuôn mặt Visible Light (FaceVersion 40 / BIODATA Type=9) qua giao thức ADMS (HTTP LAN - không cần USB).
+    /// Khắc phục hoàn toàn lỗi SDK -103 của hàm SetUserFaceStr cũ trên dòng SenseFace 7A / SpeedFace.
     /// </summary>
     [HttpPost("sync-all")]
-    public IActionResult CrossSyncFaces()
+    public IActionResult CrossSyncFaces([FromQuery] string? sourceSn = null, [FromQuery] string? targetSn = null)
     {
-        if (!_zk.IsConnected)
-            return BadRequest(new { success = false, message = "Chưa kết nối thiết bị nào" });
-
         try
         {
-            var scopeFactory = HttpContext.RequestServices.GetRequiredService<IServiceScopeFactory>();
+            var admsQueue = HttpContext.RequestServices.GetService(typeof(ADMSQueueService)) as ADMSQueueService;
+            if (admsQueue == null)
+                return StatusCode(500, new { success = false, message = "ADMSQueueService chưa được đăng ký." });
 
-            // Chạy đồng bộ chéo dưới nền để tránh bị ngắt kết nối do quá thời gian (Timeout 504 Gateway)
-            System.Threading.Tasks.Task.Run(() => 
+            var activeAdms = admsQueue.GetActiveDevices();
+            var sdkDevices = _zk.GetAllDevicesStatus() ?? new List<ZKFaceAPI.Models.DeviceStatusDto>();
+
+            // Tìm tất cả SN đang biết từ cả ADMS và SDK
+            var allKnownSns = new HashSet<string>(activeAdms.Select(d => d.SN), StringComparer.OrdinalIgnoreCase);
+            foreach (var d in sdkDevices)
             {
-                try
-                {
-                    using var scope = scopeFactory.CreateScope();
-                    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                    var dbPins = db.Users.Select(u => u.Pin).ToList();
+                if (d.info != null && !string.IsNullOrWhiteSpace(d.info.SerialNumber))
+                    allKnownSns.Add(d.info.SerialNumber);
+            }
 
-                    var result = _zk.CrossSyncFaces(dbPins);
-                    if (result.Messages.Count > 0)
-                    {
-                        System.Console.WriteLine($"[CrossSync] Các lỗi chi tiết:");
-                        foreach (var msg in result.Messages)
-                        {
-                            System.Console.WriteLine($"  - {msg}");
-                            try { System.IO.File.AppendAllText("api_requests.log", $"[{System.DateTime.Now:yyyy-MM-dd HH:mm:ss}] [CrossSync] Lỗi: {msg}\n"); } catch { }
-                        }
-                    }
-                }
-                catch (System.Exception ex)
+            if (activeAdms.Count == 0)
+            {
+                return BadRequest(new
                 {
-                    System.Console.WriteLine($"[CrossSync] Lỗi chạy nền: {ex.Message}");
-                }
-            });
+                    success = false,
+                    message = "Chưa có máy quét nào đang kết nối ADMS (Cloud Server). Vui lòng kiểm tra mục Cài đặt máy chủ đám mây trên máy quét!"
+                });
+            }
 
-            return Ok(new 
-            { 
-                success = true, 
-                message = "Hệ thống đang tiến hành đồng bộ chéo dưới nền. Quá trình này sẽ mất từ 1 đến 3 phút tùy số lượng khuôn mặt. Vui lòng làm mới bảng điều khiển sau ít phút để xem kết quả."
+            // 1. Chọn máy nguồn để yêu cầu đẩy toàn bộ BIODATA (Type=9 - Visible Light Face) lên Server
+            var querySources = string.IsNullOrWhiteSpace(sourceSn)
+                ? activeAdms.Select(d => d.SN).ToList()
+                : new List<string> { sourceSn.Trim() };
+
+            foreach (var sn in querySources)
+            {
+                // Gửi cả 2 chuẩn lệnh ADMS DATA QUERY (tùy firmware ATTPush hoặc Push v2 sẽ phản hồi lệnh phù hợp)
+                int id1 = admsQueue.NextCommandId();
+                admsQueue.EnqueueCommand(sn, $"C:{id1}:DATA QUERY tablename=biodata,fielddesc=*,filter=Type=9");
+
+                int id2 = admsQueue.NextCommandId();
+                admsQueue.EnqueueCommand(sn, $"C:{id2}:DATA QUERY BIODATA Type=9");
+            }
+
+            // 2. Nếu Server đã có sẵn cache BIODATA từ trước, đẩy ngay xuống máy đích
+            int pushedFromCache = 0;
+            var targets = string.IsNullOrWhiteSpace(targetSn)
+                ? allKnownSns.ToList()
+                : new List<string> { targetSn.Trim() };
+
+            foreach (var tSn in targets)
+            {
+                if (!string.IsNullOrWhiteSpace(sourceSn) && tSn.Equals(sourceSn, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                pushedFromCache += admsQueue.PushCachedBiodataToDevice(tSn, forceAll: false);
+            }
+
+            // Cảnh báo nếu có máy đang kết nối SDK nhưng chưa bật Cloud Server (ADMS)
+            var activeSnSet = new HashSet<string>(activeAdms.Select(d => d.SN), StringComparer.OrdinalIgnoreCase);
+            var notOnAdms = sdkDevices
+                .Where(d => d.connected && d.info != null && !string.IsNullOrWhiteSpace(d.info.SerialNumber) && !activeSnSet.Contains(d.info.SerialNumber))
+                .Select(d => $"{d.ip} (SN: {d.info!.SerialNumber})")
+                .ToList();
+
+            string warn = notOnAdms.Count > 0
+                ? $" Lưu ý: Các máy chưa kết nối Cloud Server (ADMS): {string.Join(", ", notOnAdms)} — cần bật Cloud Server trên máy đó để tự hút khuôn mặt về."
+                : "";
+
+            return Ok(new
+            {
+                success = true,
+                message = $"Đã gửi lệnh đồng bộ khuôn mặt Visible Light qua ADMS cho {querySources.Count} máy ({string.Join(", ", querySources)}). Cache hiện có {admsQueue.CachedBiodataCount} mặt (đã xếp hàng {pushedFromCache} lệnh từ cache).{warn}",
+                activeAdmsDevices = activeAdms,
+                missingAdmsDevices = notOnAdms,
+                cachedFaces = admsQueue.CachedBiodataCount,
+                pushedFromCache
             });
         }
         catch (System.Exception ex)
         {
-            return StatusCode(500, new { success = false, message = $"Lỗi đồng bộ chéo: {ex.Message}" });
+            return StatusCode(500, new { success = false, message = $"Lỗi đồng bộ chéo ADMS: {ex.Message}" });
         }
+    }
+
+    /// <summary>
+    /// GET /api/face/adms-status — Theo dõi tiến độ đồng bộ khuôn mặt ADMS theo thời gian thực
+    /// </summary>
+    [HttpGet("adms-status")]
+    public IActionResult GetAdmsSyncStatus()
+    {
+        var admsQueue = HttpContext.RequestServices.GetService(typeof(ADMSQueueService)) as ADMSQueueService;
+        if (admsQueue == null)
+            return StatusCode(500, new { success = false, message = "ADMSQueueService chưa được đăng ký." });
+
+        return Ok(new
+        {
+            success = true,
+            cachedFaces = admsQueue.CachedBiodataCount,
+            cachedByVersion = admsQueue.GetCachedBiodataCountByVersion(),
+            devices = admsQueue.GetQueueSummary()
+        });
+    }
+
+    /// <summary>
+    /// POST /api/face/push-cached-faces — Đẩy toàn bộ khuôn mặt BIODATA đã lưu trong cache Server xuống 1 máy đích cụ thể
+    /// </summary>
+    [HttpPost("push-cached-faces")]
+    public IActionResult PushCachedFaces([FromQuery] string targetSn, [FromQuery] string? majorVer = null, [FromQuery] bool forceAll = true)
+    {
+        if (string.IsNullOrWhiteSpace(targetSn))
+            return BadRequest(new { success = false, message = "Thiếu tham số targetSn (Serial máy đích)" });
+
+        var admsQueue = HttpContext.RequestServices.GetService(typeof(ADMSQueueService)) as ADMSQueueService;
+        if (admsQueue == null)
+            return StatusCode(500, new { success = false, message = "ADMSQueueService chưa được đăng ký." });
+
+        int count = admsQueue.PushCachedBiodataToDevice(targetSn.Trim(), forceAll: forceAll, onlyMajorVer: majorVer);
+        return Ok(new
+        {
+            success = true,
+            message = $"Đã xếp hàng {count} khuôn mặt Visible Light (MajorVer={majorVer ?? "auto"}) từ Cache Server để đẩy xuống máy {targetSn}!",
+            queuedCount = count,
+            cachedFaces = admsQueue.CachedBiodataCount
+        });
+    }
+
+    /// <summary>
+    /// POST /api/face/resync-pin — Xóa bản ghi BIODATA cũ/lỗi của danh sách PIN rồi nạp lại từ Cache Server (hoặc file BACKUP)
+    /// </summary>
+    [HttpPost("resync-pin")]
+    public IActionResult ResyncPins([FromQuery] string targetSn, [FromQuery] string pins, [FromQuery] bool deleteFirst = true, [FromQuery] string majorVer = "40")
+    {
+        if (string.IsNullOrWhiteSpace(targetSn) || string.IsNullOrWhiteSpace(pins))
+            return BadRequest(new { success = false, message = "Thiếu targetSn hoặc pins" });
+
+        var admsQueue = HttpContext.RequestServices.GetService(typeof(ADMSQueueService)) as ADMSQueueService;
+        if (admsQueue == null)
+            return StatusCode(500, new { success = false, message = "ADMSQueueService chưa được đăng ký." });
+
+        int count = 0;
+        var pinList = pins.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var p in pinList)
+        {
+            count += admsQueue.ResyncCachedPin(targetSn.Trim(), p, deleteFirst: deleteFirst, onlyMajorVer: majorVer);
+        }
+
+        return Ok(new
+        {
+            success = true,
+            message = $"Đã xếp hàng xóa & nạp lại {count}/{pinList.Length} PIN (MajorVer={majorVer}) cho máy {targetSn} (deleteFirst={deleteFirst}).",
+            queuedCount = count
+        });
+    }
+
+    /// <summary>
+    /// POST /api/face/query-biophoto — Bật cờ BioPhotoFun/TransFlag và thử rút ảnh JPG (biophoto/userpic) từ máy .33 chuyển sang .219
+    /// </summary>
+    [HttpPost("query-biophoto")]
+    public IActionResult QueryBioPhoto([FromQuery] string sourceSn = "2145260600329", [FromQuery] string pin = "8816334")
+    {
+        var admsQueue = HttpContext.RequestServices.GetService(typeof(ADMSQueueService)) as ADMSQueueService;
+        if (admsQueue == null)
+            return StatusCode(500, new { success = false, message = "ADMSQueueService chưa được đăng ký." });
+
+        string sn = sourceSn.Trim();
+        string p = pin.Trim();
+
+        // 1. Bật cờ cho phép máy đẩy ảnh BioPhoto / UserPic lên Server khi có người đăng ký mặt mới (chuẩn 12-bit mask)
+        admsQueue.EnqueueCommand(sn, $"C:{admsQueue.NextCommandId()}:SET OPTION BioPhotoFun=1");
+        admsQueue.EnqueueCommand(sn, $"C:{admsQueue.NextCommandId()}:SET OPTION TransFlag=110111101111");
+
+        // 2. Thử truy vấn với tên cột phân biệt hoa thường chuẩn (Pin= thay vì PIN=) cho cả biophoto & userpic
+        admsQueue.EnqueueCommand(sn, $"C:{admsQueue.NextCommandId()}:DATA QUERY tablename=biophoto,fielddesc=*,filter=Pin={p}");
+        admsQueue.EnqueueCommand(sn, $"C:{admsQueue.NextCommandId()}:DATA QUERY tablename=userpic,fielddesc=*,filter=Pin={p}");
+
+        return Ok(new
+        {
+            success = true,
+            message = $"Đã bật cờ BioPhotoFun=1 trên {sn} và gửi lệnh lấy ảnh (Pin={p}). Kiểm tra log sau 6 giây."
+        });
+    }
+
+    /// <summary>
+    /// POST /api/face/remote-enroll — Kích hoạt camera máy .33 quét đăng ký mặt từ xa (MODE=1 ép máy đẩy cả biodata v40 + ảnh JPG biophoto lên cho đủ cả 4 máy!)
+    /// </summary>
+    [HttpPost("remote-enroll")]
+    public IActionResult RemoteEnrollFace([FromQuery] string sn = "2145260600329", [FromQuery] string pin = "")
+    {
+        if (string.IsNullOrWhiteSpace(pin))
+            return BadRequest(new { success = false, message = "Thiếu mã PIN cần đăng ký khuôn mặt" });
+
+        var admsQueue = HttpContext.RequestServices.GetService(typeof(ADMSQueueService)) as ADMSQueueService;
+        if (admsQueue == null)
+            return StatusCode(500, new { success = false, message = "ADMSQueueService chưa được đăng ký." });
+
+        int id = admsQueue.NextCommandId();
+        admsQueue.EnqueueCommand(sn.Trim(), $"C:{id}:ENROLL_BIO TYPE=9 NO=0 PIN={pin.Trim()} RETRY=3 OVERWRITE=1 MODE=1");
+
+        return Ok(new
+        {
+            success = true,
+            message = $"Đã bật camera đăng ký mặt từ xa cho PIN {pin} trên máy {sn} (MODE=1 -> tự đẩy ảnh sang cả 4 máy)!"
+        });
     }
     /// <summary>
     /// GET /api/face/diff

@@ -8,17 +8,15 @@ export async function getApiBase() {
   if (cachedApiBase) return cachedApiBase;
   if (typeof window === 'undefined') return 'http://localhost:5005/api';
 
-  const hostname = window.location.hostname || 'localhost';
-  const protocol = window.location.protocol || 'http:';
-
-  // Chạy trên Tên miền thật -> Đi qua Lễ tân IIS (Không cần gõ Port)
-  if (hostname !== 'localhost' && hostname !== '127.0.0.1') {
-    cachedApiBase = `${protocol}//${hostname}/api`;
+  // Môi trường Dev chạy Next.js trực tiếp (npm run dev cổng 3000)
+  if (window.location.port === '3000') {
+    cachedApiBase = 'http://localhost:5005/api';
     return cachedApiBase;
   }
 
-  // Chạy trên môi trường Dev (Localhost)
-  cachedApiBase = `http://localhost:5005/api`;
+  // Chạy qua IIS (bất kỳ port nào: 80, 810, 443, v.v.):
+  // Dùng window.location.origin để giữ nguyên đúng IP và Port đang truy cập
+  cachedApiBase = `${window.location.origin}/api`;
   return cachedApiBase;
 }
 
@@ -81,6 +79,34 @@ export const API = {
       const apiBase = await getApiBase();
       let res = await fetch(`${apiBase}${endpoint}`, {
         method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.token ? { 'Authorization': `Bearer ${session.token}` } : {})
+        },
+        body: JSON.stringify(body)
+      }).catch(() => null);
+
+      if (!res) return { ok: false, status: 0, data: { success: false, message: 'Không kết nối được Backend C# API' } };
+      
+      const contentType = res.headers.get("content-type");
+      if (contentType && contentType.includes("application/json")) {
+        const data = await res.json();
+        return { ok: res.ok, status: res.status, data };
+      } else {
+        const text = await res.text();
+        return { ok: res.ok, status: res.status, data: { success: false, message: `Lỗi Server (${res.status}): ${text.substring(0, 100)}...` } };
+      }
+    } catch (err) {
+      return { ok: false, status: 0, data: { success: false, message: err.message } };
+    }
+  },
+
+  async put(endpoint, body) {
+    try {
+      const session = getAuthSession();
+      const apiBase = await getApiBase();
+      let res = await fetch(`${apiBase}${endpoint}`, {
+        method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           ...(session?.token ? { 'Authorization': `Bearer ${session.token}` } : {})
